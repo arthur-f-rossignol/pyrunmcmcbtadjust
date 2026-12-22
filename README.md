@@ -1,2 +1,1 @@
-`pyrunmcmcbtadjust` is the **Python** version of the **R** package `runMCMCbtadjust` developped by Dr. Frédéric Gosselin (INRAE) (see [CRAN repository](https://cran.r-project.org/web/packages/runMCMCbtadjust/index.html))
-.
+`pyrunmcmcbtadjust` is the **Python** port of the **R** package `runMCMCbtadjust` (v. 1.1.3developped by Dr. Frédéric Gosselin (INRAE) (see [CRAN repository](https://cran.r-project.org/web/packages/runMCMCbtadjust/index.html)) adapyed for `PyMC` models sampled with `NumPyro`.
