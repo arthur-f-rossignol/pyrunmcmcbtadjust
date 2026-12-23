@@ -1,6 +1,6 @@
 # pyrunmcmcbtadjust
 
-`pyrunmcmcbtadjust` is the **Python** port of the **R** package [`runMCMCbtadjust`](https://CRAN.R-project.org/package=runMCMCbtadjust) (version 1.1.3), developed by Dr. Frédéric Gosselin (INRAE), usable for `PyMC` models sampled with `NumPyro`.
+`pyrunmcmcbtadjust` is the **Python** port of the **R** package [`runMCMCbtadjust`](https://CRAN.R-project.org/package=runMCMCbtadjust) (v. 1.1.3), developed by Dr. Frédéric Gosselin (INRAE), usable for `PyMC` models sampled with `NumPyro`.
 
 `runMCMC_btadjust()` runs Markov chains with NumPyro's NUTS (on CPU or GPU through JAX) in successive cycles. Between cycles, it adjusts burn-in and thinning, and it stops once convergence and effective sample size criteria are met or a limit on iterations or time is reached. The algorithm, its arguments, its printed messages and its output follow the R function.
 
