@@ -66,7 +66,7 @@ fit = runMCMC_btadjust(model = model,
                        conv_max = 1.05,
                        control = {"print.diagnostics": True, "neff.method": "Coda"})
 
-fit.attributes["final.params"]["converged"]     # attributes(fit)$final.params$converged
+fit.attributes["final.params"]["converged"]      # attributes(fit)$final.params$converged
 fit[0]                                           # first chain, a pandas DataFrame
 fit.as_matrix()                                  # as.matrix(fit)
 fit.to_inference_data()                          # for az.summary, az.plot_trace...
