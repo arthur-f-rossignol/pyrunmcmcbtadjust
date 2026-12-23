@@ -105,17 +105,6 @@ fit.to_inference_data()                          # for az.summary, az.plot_trace
 
 This is a development version (0.0.0.9000).
 
-- Checked: the coda diagnostics against coda; the decisions of `runMCMC_btadjust()` against R's on 14 scenarios; small PyMC models with known answers on CPU, with PyMC 6.5.1, NumPyro 0.22.0 and JAX 0.9.2.
-- Not checked yet: runs on a GPU, and the `"Stan"` effective sample size (the default `neff.method`) and the `"Gelman_new"` convergence diagnostic against rstan and ggmcmc.
-
-## Tests
-
-Run them from the repository's root folder, for example: `python tests/pymc_models.py`.
-
-- `tests/diagnostics_vs_coda.py` compares the diagnostics with coda (needs Rscript with coda).
-- `tests/btadjust_vs_R.py` runs R's `runMCMC_btadjust()` and this port on the same pre-generated chains, through a stand-in for Nimble and NumPyro. It checks that both take the same decisions: iterations, burn-in, thin and saved values (needs Rscript with runMCMCbtadjust, nimble and coda).
-- `tests/pymc_models.py` fits small PyMC models with known answers (needs PyMC, NumPyro and JAX).
-
 ## Credits and licence
 
 The algorithm and the R code are by Frédéric Gosselin (INRAE): runMCMCbtadjust, R package v. 1.1.3, [doi:10.32614/CRAN.package.runMCMCbtadjust](https://doi.org/10.32614/CRAN.package.runMCMCbtadjust), copyright INRAE, licence CeCILL-2.1. The Python port is by A. F. Rossignol and keeps the CeCILL-2.1 license.
