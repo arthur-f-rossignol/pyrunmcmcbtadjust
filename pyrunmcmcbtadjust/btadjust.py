@@ -10,14 +10,15 @@
 ##  Function ..... runMCMC_btadjust()                                         ##
 ##  File ......... pyrunmcmcbtadjust/btadjust.py                              ##
 ##                                                                            ##
-##  Version ...... 0.0.0.9000               Date ....... 2026-12-19           ##
+##  Version ...... 0.0.0.9000               Date ....... 2026-12-26           ##
 ##  Author ....... A. F. Rossignol          License .... CeCILL-2.1           ##
 ##                                                                            ##
 ################################################################################
 
 # runMCMC_btadjust() of the R package runMCMCbtadjust 1.1.3, for PyMC models sampled with NumPyro.
 # The code follows the R function section by section and keeps its variable names (dots become
-# underscores); the Nimble, Jags and Greta parts are replaced by the sampler of sampler.py.
+# underscores); the Nimble, Jags and Greta parts are replaced by the sampler of sampler.py, or by a
+# sampler object given by the caller.
 
 import functools
 import importlib
@@ -77,6 +78,7 @@ CONTROL = {"time.max":                      None,
            "innerprint":                    False,
            "seed":                          None,
            "remove.fixedchains":            True,
+           "remove.fixedparams":            False,
            "check.installation":            True,
            "save.data":                     False,
            "conveff.final.allparams":       True}
@@ -296,6 +298,63 @@ def session_info():
     return info
 
 
+def check_sampler(sampler, parameters, waic):
+
+    # a sampler object given instead of a PyMC model: the members runMCMC_btadjust() uses, its names,
+    # and the parameters asked for among them (same matching rule as indices_of)
+
+    members = ["names", "adapt", "run", "divergences"] + (["waic"] if waic else [])
+    missing = [member for member in members if not hasattr(sampler, member)]
+    if len(missing) > 0:
+        raise TypeError("The sampler object has no " + ", ".join(missing) + ", which runMCMC_btadjust() uses")
+    for member in ["adapt", "run"] + (["waic"] if waic else []):
+        if not callable(getattr(sampler, member)):
+            raise TypeError(f"The member {member} of the sampler object is not a function")
+    names = list(sampler.names)
+    if len(names) == 0:
+        raise ValueError("The sampler object has no names")
+    if not all(isinstance(name, str) for name in names):
+        raise TypeError("The names of the sampler object are not all character strings")
+    seen = set()
+    duplicated = []
+    for name in names:
+        if name in seen and name not in duplicated:
+            duplicated.append(name)
+        seen.add(name)
+    if len(duplicated) > 0:
+        raise ValueError("The names of the sampler object are not distinct: " + ", ".join(duplicated))
+    unknown = [parameter for parameter in parameters
+               if parameter not in seen and not any(re.match(parameter + r"\[", name) for name in names)]
+    if len(unknown) > 0:
+        raise ValueError("Parameters not found among the names of the sampler object: " + ", ".join(unknown))
+
+
+def checked_values(values, Nchains, niter, nburnin, thin, Ncolumns):
+
+    # values returned by the run of a sampler: (chains, kept values, names)
+
+    values = np.asarray(values, dtype=float)
+    expected = (Nchains, (int(niter) - int(nburnin)) // int(thin), Ncolumns)
+    if values.shape != expected:
+        raise ValueError(f"The sampler returned values of shape {values.shape} instead of {expected} "
+                         "(chains, kept values, names)")
+
+    return values
+
+
+def expanded(table, fixed, names):
+
+    # table by parameter computed without the fixed parameters, given back all the parameters, with NaN
+    # for the fixed ones
+
+    values = np.full((len(names),) + table.shape[1:], np.nan)
+    values[~fixed] = table.to_numpy(dtype=float)
+    if isinstance(table, pd.Series):
+        return pd.Series(values, index=names)
+
+    return pd.DataFrame(values, index=names, columns=table.columns)
+
+
 def quiet_numpy(function):
 
     # divisions by zero give Inf and NaN without warnings, as in R
@@ -313,13 +372,30 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
                      inits=None, params=None, params_conv=None, params_save=None, niter_min=100,
                      niter_max=math.inf, nburnin_min=10, nburnin_max=math.inf, thin_min=1, thin_max=math.inf,
                      neff_min=None, neff_med=None, neff_mean=None, conv_max=None, conv_med=None,
-                     conv_mean=None, control=None, control_MCMC=None):
+                     conv_mean=None, control=None, control_MCMC=None, sampler=None):
     """Runs a PyMC model with NumPyro's NUTS, adjusting burn-in and thinning to meet convergence and
     effective sample size criteria. Python port of runMCMC_btadjust() (R package runMCMCbtadjust 1.1.3,
     F. Gosselin, INRAE): same arguments (dots replaced by underscores), same algorithm, same output.
 
     Model: either model, a pymc.Model, or code, a function returning a pymc.Model from data and
-    constants (data and constants are then summarized in the output, as in R).
+    constants (data and constants are then summarized in the output, as in R), or sampler.
+    sampler: None, or a ready-made sampler object used instead of a PyMC model, which then need not be
+        installed. The object holds its own model, chains, starting values, seed and warmup, and has:
+        names: list of distinct character strings, the names of the columns (elements of a variable
+            1-based and in column-major order: beta[2], B[1,1], B[2,1]);
+        adapt(): called once before the first cycle; its iterations are not counted in niter.tot;
+        run(niter, nburnin, thin): advances every chain by niter iterations from its current state,
+            discards the first nburnin, then keeps one value at the end of every thin iterations,
+            (niter - nburnin) // thin in all, and runs the remaining ones without keeping them; returns a
+            float array (Nchains, kept values, names); successive calls continue the same chains; the
+            three arguments can be floats holding whole numbers;
+        divergences: integer array, one entry per chain (zeros if the sampler has none);
+        waic(nsamples, thin): only when control_MCMC["WAIC"]; a list with, for each chain,
+            {"WAIC": {"WAIC": ..., "lppd": ..., "pWAIC": ...}};
+        warmup (optional): number of warmup iterations, otherwise control_MCMC["warmup"].
+        model, code and inits cannot be given with it, nor the AllStochNodes and ParentNodes components
+        of control_MCMC; its sampler, target_accept, nuts_kwargs, chain_method and jitter components,
+        control["seed"] and control["check.installation"] have no effect.
 
     MCMC_language: "PyMC", the only choice.
     Nchains: number of Markov chains.
@@ -334,7 +410,12 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     neff_min, neff_med, neff_mean: minimum, median and mean effective sample size to reach.
     conv_max, conv_med, conv_mean: maximum, median and mean convergence diagnostic not to exceed.
     control: dictionary of algorithm settings, with the R names and defaults ("time.max", "convtype",
-        "neff.method", "seed"... see CONTROL); "time.max" in seconds.
+        "neff.method", "seed"... see CONTROL); "time.max" in seconds; "remove.fixedparams" (not in R,
+        default False): each time the diagnostics are computed, the diagnosed parameters with one single
+        value in all the retained chains are set aside from the convergence and effective sample size
+        statistics (NaN in final.diags["conv"] and ["neff"]); those of the final values are listed in
+        final.params["fixed.params"]. Such a parameter is not said to have converged: it cannot be
+        diagnosed on these values.
     control_MCMC: dictionary of sampler settings (see CONTROL_MCMC):
         sampler: "NUTS" (default) or "HMC", the NumPyro kernel;
         warmup: number of adaptation iterations of the kernel (step size, mass matrix), default 1000;
@@ -350,7 +431,9 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             variables of runMCMC_btadjust(); its value is saved in final.params["extraResults"].
 
     Returns an mcmc_list: one pandas DataFrame per retained chain, with the attributes of the R output in
-    .attributes: "call.params", "final.params", "final.diags", "sessionInfo".
+    .attributes: "call.params", "final.params", "final.diags", "sessionInfo". final.params adds
+    "divergences" by chain and "fixed.params"; call.params adds "sampler", the class of the sampler
+    object, when one is given.
     """
 
     time_MCMC_Preparation0 = time.time()
@@ -369,12 +452,26 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
 
     # diagnostics of convergence and effective sample size on chains (chains, values, parameters) named
     # names; nu.burn and thin as seen by the current state of the algorithm; with condition (final
-    # diagnostics), the printed summaries use these columns only
+    # diagnostics), the printed summaries use these columns only; with control$remove.fixedparams, the
+    # parameters with one single value in all these chains are set aside, and get NaN in the tables by
+    # parameter
 
     def conveff(out, names, print_diagnostics=False, mcpar_thin=1, condition=None):
         names = np.asarray(names, dtype=object)
         if condition is None:
             condition = np.ones(out.shape[2], dtype=bool)
+        all_names = names
+        all_condition = condition
+        fixed = np.zeros(out.shape[2], dtype=bool)
+        if control["remove.fixedparams"]:
+            fixed = np.max(out, axis=(0, 1)) == np.min(out, axis=(0, 1))
+            if not np.any(condition & ~fixed):
+                raise RuntimeError("All the parameters to diagnose are fixed in all the MCMC chains: nothing left to "
+                                   "diagnose. Consider revising params.conv, the initial values or the model.")
+            if np.any(fixed):
+                out = out[:, :, ~fixed]
+                names = names[~fixed]
+                condition = condition[~fixed]
         tempres_params = {"Nchains":   out.shape[0],
                           "thin":      thin * mcpar_thin,
                           "niter.tot": niter_tot,
@@ -482,18 +579,30 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             print(SEPARATOR)
             print("Current state of diagnostics:")
             print(tempres_params_print)
+            if control["remove.fixedparams"]:
+                print("Number of parameters fixed in all chains, set aside: ", int(np.sum(fixed & all_condition)))
             print(SEPARATOR)
             print(tempres_conv_print)
             print(SEPARATOR)
             print(tempres_neff_print)
             print(SEPARATOR)
         tempres = {**tempres_params, **tempres_conv, **tempres_neff, **tempres_SEs}
+        tempg_all = tempg
+        tempm_all = pd.Series(tempm, index=names)
+        if np.any(fixed):
+            tempg_all = expanded(tempg_all, fixed, all_names)
+            tempm_all = expanded(tempm_all, fixed, all_names)
         tempres["final"] = {"params":     tempres_params_print,
                             "conv_synth": tempres_conv_print,
                             "neff_synth": tempres_neff_print,
-                            "conv":       tempg,
-                            "neff":       pd.Series(tempm, index=names)}
+                            "conv":       tempg_all,
+                            "neff":       tempm_all}
+        if control["remove.fixedparams"]:
+            tempres["fixed.params"] = list(all_names[fixed & all_condition])
         return tempres
+
+    # final diagnostics, and the diagnosed parameters set aside as fixed (None without
+    # control$remove.fixedparams)
 
     def conveff_final(out, names, indices_conv, conveff_final_allparams=True, print_diagnostics=False):
         condition_conv = np.isin(np.arange(out.shape[2]), indices_conv)
@@ -501,7 +610,8 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             out = out[:, :, condition_conv]
             names = list(np.asarray(names, dtype=object)[condition_conv])
             condition_conv = np.ones(out.shape[2], dtype=bool)
-        return conveff(out, names, print_diagnostics, 1, condition_conv)["final"]
+        tempres = conveff(out, names, print_diagnostics, 1, condition_conv)
+        return tempres["final"], tempres.get("fixed.params")
 
     # convergence and effective sample size criteria (NaN never meets a criterion)
 
@@ -660,7 +770,7 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
                  "conveff.final.allparams", "conv.thorough.check", "round.thinmult",
                  "thinmult.in.resetMV.temporary", "only.final.adapt.thin", "print.diagnostics", "print.thinmult",
                  "force.niter.max", "force.time.max", "time.max.turns.off.niter.max", "innerprint",
-                 "remove.fixedchains"]:
+                 "remove.fixedchains", "remove.fixedparams"]:
         control[name] = first(control[name], "control$" + name)
         if control[name] is None:
             raise ValueError(f"control${name} has zero length. Not possible")
@@ -759,7 +869,8 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
         raise ValueError("max.prop.decr.neff in control should be between 0 and 1")
     control["seed"] = first(control["seed"], "control$seed")
     if control["seed"] is None:
-        print("control$seed is NULL. Replaced by 1")
+        if sampler is None:
+            print("control$seed is NULL. Replaced by 1")
         control["seed"] = 1
     if not is_number(control["seed"]):
         raise TypeError("control$seed is not of mode double.")
@@ -784,7 +895,28 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     if control_MCMC["extraCalculations"] is not None and not callable(control_MCMC["extraCalculations"]):
         raise TypeError("control.MCMC$extraCalculations is not a function.")
 
-    if control["check.installation"]:
+    # a sampler object holds its own model, starting values and warmup
+
+    warmup = control_MCMC["warmup"]
+    if sampler is not None:
+        if model is not None or code is not None:
+            raise ValueError("The model and code arguments cannot be given with a sampler object, which holds its "
+                             "own model")
+        if inits is not None:
+            raise ValueError("The inits argument cannot be given with a sampler object, which holds its own starting "
+                             "values")
+        for name in ["includeAllStochNodes", "monitorAllStochNodes", "saveAllStochNodes", "includeParentNodes",
+                     "monitorParentNodes", "saveParentNodes"]:
+            if control_MCMC[name]:
+                raise ValueError(f"control.MCMC${name} cannot be TRUE with a sampler object, since it needs a PyMC "
+                                 "model")
+        if getattr(sampler, "warmup", None) is not None:
+            warmup = sampler.warmup
+            if not is_number(warmup) or warmup != int(warmup):
+                raise TypeError("The warmup of the sampler object is not of integer type.")
+            warmup = int(warmup)
+
+    if control["check.installation"] and sampler is None:
         for package in ["pymc", "pytensor", "numpyro", "jax"]:
             if importlib.util.find_spec(package) is None:
                 raise ImportError(f"Since MCMC_language is 'PyMC', package '{package}' should be installed, which "
@@ -844,16 +976,16 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
         raise ValueError("conv.max & conv.mean & conv.med all have zero length which leaves the function without "
                          "any information for conv. Provide one of these.")
     if control["check.convergence.firstrun"] is None:
-        control["check.convergence.firstrun"] = control_MCMC["warmup"] > 0
+        control["check.convergence.firstrun"] = warmup > 0
     if not control["check.convergence"]:
         control["recheck.convergence"] = False
     if not math.isfinite(control["time.max"]) and not math.isfinite(niter_max):
         raise ValueError("time.max in control & niter.max are not finite; not possible: can cause MCMC not to stop")
     if control["identifier.to.print"] != "":
         control["identifier.to.print"] = control["identifier.to.print"] + ", "
-    if model is None and code is None:
+    if sampler is None and model is None and code is None:
         raise ValueError("Either model or code argument should be given to define the PyMC model")
-    if model is None:
+    if sampler is None and model is None:
         model = code(data, constants)
     if math.isfinite(niter_max):
         if niter_max / thin_max > 100 * neff_max:
@@ -883,32 +1015,37 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
 
     # parameters to monitor, diagnose and save; "stochastic nodes" are the free random variables
 
-    from . import sampler
+    if sampler is None:
+        from . import sampler as pymc_sampler
     params = union(params, union(params_conv, params_save))
     if params_save is None:
         params_save = params
     if params_conv is None:
         params_conv = params
     if control_MCMC["includeAllStochNodes"]:
-        params = union(params, sampler.stochastic_names(model))
+        params = union(params, pymc_sampler.stochastic_names(model))
     if control_MCMC["saveAllStochNodes"]:
-        params_save = union(params_save, sampler.stochastic_names(model))
+        params_save = union(params_save, pymc_sampler.stochastic_names(model))
     if control_MCMC["monitorAllStochNodes"]:
-        params_conv = union(params_conv, sampler.stochastic_names(model))
+        params_conv = union(params_conv, pymc_sampler.stochastic_names(model))
     if control_MCMC["includeParentNodes"]:
-        params = union(params, sampler.parent_names(model))
+        params = union(params, pymc_sampler.parent_names(model))
     if control_MCMC["saveParentNodes"]:
-        params_save = union(params_save, sampler.parent_names(model))
+        params_save = union(params_save, pymc_sampler.parent_names(model))
     if control_MCMC["monitorParentNodes"]:
-        params_conv = union(params_conv, sampler.parent_names(model))
+        params_conv = union(params_conv, pymc_sampler.parent_names(model))
     params = union(params, union(params_conv, params_save))
     monitors = union([parameter.split("[")[0] for parameter in params])
 
-    # model compilation and starting points
+    # model compilation and starting points, or the sampler object
 
     message("      Preparing ", Nchains, " chains...")
-    CModelMCMC = sampler.MCMC(model, Nchains, inits, monitors, control_MCMC, control["seed"])
-    names_samplesList = CModelMCMC.names
+    if sampler is None:
+        CModelMCMC = pymc_sampler.MCMC(model, Nchains, inits, monitors, control_MCMC, control["seed"])
+    else:
+        check_sampler(sampler, params, control_MCMC["WAIC"])
+        CModelMCMC = sampler
+    names_samplesList = list(CModelMCMC.names)
 
     time_MCMC_Preparation = time.time() - time_MCMC_Preparation0
     time_MCMC_Preparation_num = np.float64(time_MCMC_Preparation)
@@ -920,7 +1057,7 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
 
     current_CPU_time = cpu_times()
     time_MCMC0 = time.time()
-    message("      Running adaptation (", control_MCMC["warmup"], " warmup iterations) for ", Nchains, " chains...")
+    message("      Running adaptation (", warmup, " warmup iterations) for ", Nchains, " chains...")
     CModelMCMC.adapt()
     time_MCMC = time.time() - time_MCMC0
     time_MCMC_num = np.float64(time_MCMC)
@@ -936,7 +1073,8 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     print(SEPARATOR)
     nburnin_min0 = nburnin_min
     message("      Running ", Nchains, " chains, with ", int(niter), " iterations...")
-    samplesList = CModelMCMC.run(niter, nburnin, thin)
+    samplesList = checked_values(CModelMCMC.run(niter, nburnin, thin), Nchains, niter, nburnin, thin,
+                                 len(names_samplesList))
     time_MCMC = time.time() - time_MCMC0
     time_MCMC_num = np.float64(time_MCMC)
     delta = cpu_times() - current_CPU_time
@@ -952,13 +1090,18 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     indices_save = indices_of(params_save)
     names_conv = [names_samplesList[k] for k in indices_conv]
 
-    # chains with no variation at all are removed
+    # chains with no variation at all are removed: in R, the sum of the variances of their columns is
+    # exactly 0, which NumPy's variance often misses for a constant column; a column counts as constant
+    # when its maximum equals its minimum and is finite (R's variance is NA otherwise, as it is with one
+    # single value)
 
     Nchains_updated = Nchains
     chains_to_remove = []
     if control["remove.fixedchains"]:
-        variances = samplesList.var(axis=1, ddof=1).sum(axis=1)
-        chains_to_remove = [c for c in range(Nchains) if variances[c] == 0]
+        if samplesList.shape[1] > 1:
+            maxima = samplesList.max(axis=1)
+            constant = (maxima == samplesList.min(axis=1)) & np.isfinite(maxima)
+            chains_to_remove = [c for c in range(Nchains) if np.all(constant[c])]
         Nchains_updated = Nchains - len(chains_to_remove)
         if Nchains_updated == 0:
             raise RuntimeError("All MCMC chains have fixed parameters. Consider revising the initial values or the "
@@ -1152,7 +1295,7 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             print(SEPARATOR)
             chains_to_update = chains_kept
             message("      Running ", Nchains, " chains, with ", niter, " iterations...")
-            new = CModelMCMC.run(niter, 0, thin)
+            new = checked_values(CModelMCMC.run(niter, 0, thin), Nchains, niter, 0, thin, len(names_samplesList))
             samplesList = np.concatenate([samplesList, new], axis=1)
             for c in chains_to_remove:
                 samplesList[c] = samplesList[chains_to_update[0]]
@@ -1377,22 +1520,22 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     total_duration = time.time() - time_start
     index_conv_local = indices_samplesList[index_conv_temp - 1]
     if converged:
-        final_diags = conveff_final(window(samplesList_temp, index_conv_temp, size_samplesList_temp),
-                                    names_samplesList, indices_conv, control["conveff.final.allparams"],
-                                    control["print.diagnostics"])
+        final_diags, fixed_params = conveff_final(window(samplesList_temp, index_conv_temp, size_samplesList_temp),
+                                                  names_samplesList, indices_conv, control["conveff.final.allparams"],
+                                                  control["print.diagnostics"])
     else:
-        final_diags = conveff_final(samplesList_temp, names_samplesList, indices_conv,
-                                    control["conveff.final.allparams"], control["print.diagnostics"])
+        final_diags, fixed_params = conveff_final(samplesList_temp, names_samplesList, indices_conv,
+                                                  control["conveff.final.allparams"], control["print.diagnostics"])
 
     # attributes of the R output; durations in seconds
 
     def attributes(final_diags, thin, duration_btadjust):
         burnin = nburnin_min0 + (0 if (index_conv == 1 and converged) or not converged
                                  else head_sum(numIter_samplesList, index_conv - 1 if converged else size_samplesList))
-        transient = control_MCMC["warmup"] + nburnin_min0 + (
+        transient = warmup + nburnin_min0 + (
             0 if index_conv == 1 and converged
             else head_sum(numIter_samplesList, index_conv - 1 if converged else size_samplesList))
-        transient = transient / (control_MCMC["warmup"] + nburnin_min0 + np.sum(numIter_samplesList))
+        transient = transient / (warmup + nburnin_min0 + np.sum(numIter_samplesList))
         call_params = {"summarized.data":   summarize_data(data) if data is not None and not control["save.data"]
                                             else None,
                        "summarized.consts": summarize_data(constants) if constants is not None
@@ -1424,10 +1567,13 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
                        "conv.mean":         conv_mean,
                        "control":           control,
                        "control.MCMC":      control_MCMC}
+        if sampler is not None:
+            call_params["sampler"] = type(sampler).__module__ + "." + type(sampler).__qualname__
         final_params = {"converged":                         converged,
                         "neffs.reached":                     neffs_reached,
                         "final.Nchains":                     Nchains_updated,
                         "removed.chains":                    [c + 1 for c in chains_to_remove],
+                        "fixed.params":                      fixed_params,
                         "burnin":                            burnin,
                         "thin":                              thin,
                         "niter.tot":                         int(niter_tot),
@@ -1437,7 +1583,7 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
                         "WAIC":                              WAIC_results,
                         "extraResults":                      extraResults,
                         "Temps":                             None,
-                        "divergences":                       CModelMCMC.divergences.tolist(),
+                        "divergences":                       np.asarray(CModelMCMC.divergences).tolist(),
                         "duration":                          total_duration,
                         "duration.MCMC.preparation":         time_MCMC_Preparation,
                         "duration.MCMC.transient":           time_MCMC * transient,
@@ -1475,8 +1621,8 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             thin = thin * thin_end
             result, iterations = window_seq(result, thin=thin_end)
             samplesList_temp = window_seq(samplesList_temp, thin=thin_end)[0]
-            final_diags = conveff_final(samplesList_temp, names_samplesList, indices_conv,
-                                        control["conveff.final.allparams"], control["print.diagnostics"])
+            final_diags, fixed_params = conveff_final(samplesList_temp, names_samplesList, indices_conv,
+                                                      control["conveff.final.allparams"], control["print.diagnostics"])
             new_attributes = attributes(final_diags, thin, total_duration - time_MCMC_Preparation - time_MCMC)
             new_attributes["original.attributes"] = original_attributes
             original_attributes = new_attributes

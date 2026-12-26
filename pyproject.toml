@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyrunmcmcbtadjust"
+dynamic = ["version"]
+description = "Python port of the R package runMCMCbtadjust: MCMC runs whose burn-in and thinning are adjusted to meet convergence and effective sample size criteria"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "CECILL-2.1"
+license-files = ["LICENSE"]
+authors = [{name = "A. F. Rossignol"}]
+dependencies = ["numpy", "scipy", "pandas"]
+
+[project.optional-dependencies]
+pymc = ["pymc>=5", "numpyro", "jax"]
+arviz = ["arviz"]
+
+[project.urls]
+Repository = "https://github.com/arthur-f-rossignol/pyrunmcmcbtadjust"
+
+[tool.setuptools]
+packages = ["pyrunmcmcbtadjust"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pyrunmcmcbtadjust.__version__"}
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
