@@ -3,7 +3,7 @@
 ##  pyrunmcmcbtadjust                                                         ##
 ##                                                                            ##
 ##  Python port of the R package runMCMCbtadjust 1.1.3 (F. Gosselin,          ##
-##  INRAE) for PyMC models sampled with NumPyro                               ##
+##  INRAE) for any MCMC sampler, PyMC models included                         ##
 ##                                                                            ##
 ##  ------------------------------------------------------------------------  ##
 ##                                                                            ##

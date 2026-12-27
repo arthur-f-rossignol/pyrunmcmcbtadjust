@@ -3,7 +3,7 @@
 ##  pyrunmcmcbtadjust                                                         ##
 ##                                                                            ##
 ##  Python port of the R package runMCMCbtadjust 1.1.3 (F. Gosselin,          ##
-##  INRAE) for PyMC models sampled with NumPyro                               ##
+##  INRAE) for any MCMC sampler, PyMC models included                         ##
 ##                                                                            ##
 ##  ------------------------------------------------------------------------  ##
 ##                                                                            ##
@@ -15,10 +15,10 @@
 ##                                                                            ##
 ################################################################################
 
-# runMCMC_btadjust() of the R package runMCMCbtadjust 1.1.3, for PyMC models sampled with NumPyro.
-# The code follows the R function section by section and keeps its variable names (dots become
-# underscores); the Nimble, Jags and Greta parts are replaced by the sampler of sampler.py, or by a
-# sampler object given by the caller.
+# runMCMC_btadjust() of the R package runMCMCbtadjust 1.1.3, for any sampler object, among which the
+# PyMCSampler of pymc.py for PyMC models sampled with NumPyro. The code follows the R function section
+# by section and keeps its variable names (dots become underscores); the Nimble, Jags and Greta parts
+# are replaced by the sampler object, which model or code build as a PyMCSampler.
 
 import functools
 import importlib
@@ -43,8 +43,10 @@ from .mcmc_list import mcmc_list
 SEPARATOR = "###################################################################################"
 
 # defaults of control and control.MCMC, with the R names; components of control.MCMC are those that
-# make sense with PyMC: Nimble-, Jags- and Greta-specific ones are not kept, NUTS settings are added
-# with their PyMC names
+# make sense here: Nimble-, Jags- and Greta-specific ones are not kept; WAIC, WAIC.Nsamples and
+# extraCalculations apply to any sampler, warmup to a sampler object that has no warmup of its own, and
+# the others (NUTS settings with their PyMC names, stochastic and parent nodes) to the PyMCSampler that
+# model or code builds
 
 CONTROL = {"time.max":                      None,
            "check.convergence":             True,
@@ -290,7 +292,7 @@ def session_info():
             info[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
             pass
-    if "jax" in sys.modules:
+    if sys.modules.get("jax") is not None:
         jax = sys.modules["jax"]
         info["devices"] = [str(device) for device in jax.devices()]
         info["x64"] = bool(jax.config.jax_enable_x64)
@@ -368,19 +370,17 @@ def quiet_numpy(function):
 
 
 @quiet_numpy
-def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_language="PyMC", Nchains=None,
-                     inits=None, params=None, params_conv=None, params_save=None, niter_min=100,
+def runMCMC_btadjust(sampler=None, Nchains=None, params=None, params_conv=None, params_save=None, niter_min=100,
                      niter_max=math.inf, nburnin_min=10, nburnin_max=math.inf, thin_min=1, thin_max=math.inf,
                      neff_min=None, neff_med=None, neff_mean=None, conv_max=None, conv_med=None,
-                     conv_mean=None, control=None, control_MCMC=None, sampler=None):
-    """Runs a PyMC model with NumPyro's NUTS, adjusting burn-in and thinning to meet convergence and
+                     conv_mean=None, control=None, control_MCMC=None, model=None, code=None, data=None,
+                     constants=None, inits=None, MCMC_language="PyMC"):
+    """Runs the chains of a sampler object, adjusting burn-in and thinning to meet convergence and
     effective sample size criteria. Python port of runMCMC_btadjust() (R package runMCMCbtadjust 1.1.3,
     F. Gosselin, INRAE): same arguments (dots replaced by underscores), same algorithm, same output.
 
-    Model: either model, a pymc.Model, or code, a function returning a pymc.Model from data and
-    constants (data and constants are then summarized in the output, as in R), or sampler.
-    sampler: None, or a ready-made sampler object used instead of a PyMC model, which then need not be
-        installed. The object holds its own model, chains, starting values, seed and warmup, and has:
+    sampler: a sampler object, which holds its own model, chains, starting values, seed and warmup, and
+        has:
         names: list of distinct character strings, the names of the columns (elements of a variable
             1-based and in column-major order: beta[2], B[1,1], B[2,1]);
         adapt(): called once before the first cycle; its iterations are not counted in niter.tot;
@@ -392,19 +392,17 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
         divergences: integer array, one entry per chain (zeros if the sampler has none);
         waic(nsamples, thin): only when control_MCMC["WAIC"]; a list with, for each chain,
             {"WAIC": {"WAIC": ..., "lppd": ..., "pWAIC": ...}};
-        warmup (optional): number of warmup iterations, otherwise control_MCMC["warmup"].
-        model, code and inits cannot be given with it, nor the AllStochNodes and ParentNodes components
-        of control_MCMC; its sampler, target_accept, nuts_kwargs, chain_method and jitter components,
-        control["seed"] and control["check.installation"] have no effect.
-
-    MCMC_language: "PyMC", the only choice.
-    Nchains: number of Markov chains.
-    inits: None, a function returning initial values for one chain, or a list of Nchains dictionaries
-        of initial values (natural scale, keyed by variable name). Free variables without initial value
-        start at PyMC's initial point, jittered if control_MCMC["jitter"].
-    params, params_conv, params_save: names of variables (free variables or Deterministics) or of their
-        elements (e.g. "beta[2]", 1-based as in R) to monitor, to diagnose for convergence and effective
-        sample size, and to save.
+        warmup (optional): number of warmup iterations, otherwise control_MCMC["warmup"];
+        Nchains (optional): number of chains, the default of the Nchains argument.
+        pyrunmcmcbtadjust.PyMCSampler is one, for PyMC models sampled with NumPyro (needs the pymc extra).
+        With a sampler object, model, code and inits cannot be given, nor the AllStochNodes and
+        ParentNodes components of control_MCMC; its sampler, target_accept, nuts_kwargs, chain_method and
+        jitter components have no effect (a warning says so: give them to the sampler object), nor have
+        control["seed"] and control["check.installation"].
+    Nchains: number of Markov chains; with a sampler object, by default its Nchains attribute.
+    params, params_conv, params_save: names of variables or of their elements (e.g. "beta[2]", 1-based
+        as in R) to monitor, to diagnose for convergence and effective sample size, and to save; an entry
+        matches a column equal to it or starting with it followed by "[".
     niter_min, niter_max, nburnin_min, nburnin_max, thin_min, thin_max: bounds on the number of
         iterations, the burn-in and the thinning of each chain (after warmup).
     neff_min, neff_med, neff_mean: minimum, median and mean effective sample size to reach.
@@ -417,24 +415,35 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
         final.params["fixed.params"]. Such a parameter is not said to have converged: it cannot be
         diagnosed on these values.
     control_MCMC: dictionary of sampler settings (see CONTROL_MCMC):
-        sampler: "NUTS" (default) or "HMC", the NumPyro kernel;
-        warmup: number of adaptation iterations of the kernel (step size, mass matrix), default 1000;
-        target_accept: target acceptance probability, default 0.8;
-        nuts_kwargs: dictionary of other arguments of the NumPyro kernel (max_tree_depth, dense_mass...);
-        chain_method: "vectorized" (default, chains vmapped on one device), "parallel" (one device per
-            chain) or "sequential";
-        jitter: jitter initial values that are not given, as pm.sample, default True;
-        WAIC, WAIC.Nsamples: online WAIC (lppd, pWAIC) over WAIC.Nsamples extra values per chain;
-        includeAllStochNodes, monitorAllStochNodes, saveAllStochNodes, includeParentNodes,
-            monitorParentNodes, saveParentNodes: as in R, free variables for "stochastic nodes";
+        WAIC, WAIC.Nsamples: WAIC (lppd, pWAIC) over WAIC.Nsamples extra values per chain, from the
+            sampler's waic();
         extraCalculations: None or a function called at the end with the dictionary of the local
-            variables of runMCMC_btadjust(); its value is saved in final.params["extraResults"].
+            variables of runMCMC_btadjust(); its value is saved in final.params["extraResults"];
+        warmup: number of warmup iterations, default 1000, for a sampler object without warmup of its own
+            and for model or code;
+        for model or code only, the settings of the PyMCSampler they build (see its arguments): sampler
+            ("NUTS" or "HMC"), target_accept (0.8), nuts_kwargs, chain_method ("vectorized"), jitter
+            (True); and includeAllStochNodes, monitorAllStochNodes, saveAllStochNodes, includeParentNodes,
+            monitorParentNodes, saveParentNodes: as in R, free variables for "stochastic nodes".
+    model, code, data, constants, inits, MCMC_language: R-style shortcut to a PyMCSampler, instead of
+        sampler. Either model, a pymc.Model, or code, a function returning a pymc.Model from data and
+        constants (data and constants are then summarized in the output, as in R); inits: None, a function
+        returning initial values for one chain, or a list of Nchains dictionaries of initial values
+        (natural scale, keyed by variable name); the PyMCSampler monitors the variables of params,
+        params_conv and params_save, with control_MCMC's settings and control["seed"]. MCMC_language:
+        "PyMC", the only choice.
 
     Returns an mcmc_list: one pandas DataFrame per retained chain, with the attributes of the R output in
     .attributes: "call.params", "final.params", "final.diags", "sessionInfo". final.params adds
     "divergences" by chain and "fixed.params"; call.params adds "sampler", the class of the sampler
     object, when one is given.
     """
+    if sampler is not None and getattr(sampler, "Nchains", None) is not None:
+        if Nchains is None:
+            Nchains = sampler.Nchains
+        elif Nchains != sampler.Nchains:
+            raise ValueError(f"Nchains is {Nchains} while the sampler object runs {sampler.Nchains} chains")
+    given_MCMC = [key if key in CONTROL_MCMC else key.replace("_", ".") for key in (control_MCMC or {})]
 
     time_MCMC_Preparation0 = time.time()
     CPUtime_MCMC_Preparation = 0.0
@@ -910,6 +919,13 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
             if control_MCMC[name]:
                 raise ValueError(f"control.MCMC${name} cannot be TRUE with a sampler object, since it needs a PyMC "
                                  "model")
+        ignored = [name for name in ["sampler", "target_accept", "nuts_kwargs", "chain_method", "jitter"]
+                   if name in given_MCMC]
+        if getattr(sampler, "warmup", None) is not None and "warmup" in given_MCMC:
+            ignored.append("warmup")
+        if len(ignored) > 0:
+            warnings.warn("control.MCMC$" + ", control.MCMC$".join(ignored) + " have no effect with a sampler "
+                          "object: give them to the sampler object itself")
         if getattr(sampler, "warmup", None) is not None:
             warmup = sampler.warmup
             if not is_number(warmup) or warmup != int(warmup):
@@ -984,7 +1000,7 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     if control["identifier.to.print"] != "":
         control["identifier.to.print"] = control["identifier.to.print"] + ", "
     if sampler is None and model is None and code is None:
-        raise ValueError("Either model or code argument should be given to define the PyMC model")
+        raise ValueError("Either a sampler object, or the model or code argument of a PyMC model, should be given")
     if sampler is None and model is None:
         model = code(data, constants)
     if math.isfinite(niter_max):
@@ -1016,32 +1032,37 @@ def runMCMC_btadjust(code=None, data=None, constants=None, model=None, MCMC_lang
     # parameters to monitor, diagnose and save; "stochastic nodes" are the free random variables
 
     if sampler is None:
-        from . import sampler as pymc_sampler
+        from . import pymc as pymc_sampling
     params = union(params, union(params_conv, params_save))
     if params_save is None:
         params_save = params
     if params_conv is None:
         params_conv = params
     if control_MCMC["includeAllStochNodes"]:
-        params = union(params, pymc_sampler.stochastic_names(model))
+        params = union(params, pymc_sampling.stochastic_names(model))
     if control_MCMC["saveAllStochNodes"]:
-        params_save = union(params_save, pymc_sampler.stochastic_names(model))
+        params_save = union(params_save, pymc_sampling.stochastic_names(model))
     if control_MCMC["monitorAllStochNodes"]:
-        params_conv = union(params_conv, pymc_sampler.stochastic_names(model))
+        params_conv = union(params_conv, pymc_sampling.stochastic_names(model))
     if control_MCMC["includeParentNodes"]:
-        params = union(params, pymc_sampler.parent_names(model))
+        params = union(params, pymc_sampling.parent_names(model))
     if control_MCMC["saveParentNodes"]:
-        params_save = union(params_save, pymc_sampler.parent_names(model))
+        params_save = union(params_save, pymc_sampling.parent_names(model))
     if control_MCMC["monitorParentNodes"]:
-        params_conv = union(params_conv, pymc_sampler.parent_names(model))
+        params_conv = union(params_conv, pymc_sampling.parent_names(model))
     params = union(params, union(params_conv, params_save))
     monitors = union([parameter.split("[")[0] for parameter in params])
 
-    # model compilation and starting points, or the sampler object
+    # the sampler object, or the PyMCSampler of model or code: model compilation and starting points
 
     message("      Preparing ", Nchains, " chains...")
     if sampler is None:
-        CModelMCMC = pymc_sampler.MCMC(model, Nchains, inits, monitors, control_MCMC, control["seed"])
+        CModelMCMC = pymc_sampling.PyMCSampler(model, Nchains, inits=inits, monitors=monitors,
+                                               warmup=control_MCMC["warmup"], sampler=control_MCMC["sampler"],
+                                               target_accept=control_MCMC["target_accept"],
+                                               nuts_kwargs=control_MCMC["nuts_kwargs"],
+                                               chain_method=control_MCMC["chain_method"],
+                                               jitter=control_MCMC["jitter"], seed=control["seed"])
     else:
         check_sampler(sampler, params, control_MCMC["WAIC"])
         CModelMCMC = sampler
